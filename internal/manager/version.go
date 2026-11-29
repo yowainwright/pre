@@ -193,7 +193,7 @@ func selectCrateVersion(versions []crateVersionInfo, name, requirement string) (
 func brewVersion(name string) (string, error) {
 	out, err := runCmd("brew", "info", "--json=v2", "--", name)
 	if err != nil {
-		return "", fmt.Errorf("brew info: %w", err)
+		return "", brewInfoError(err)
 	}
 	var info brewInfo
 	if err := json.Unmarshal(out, &info); err != nil {
@@ -204,6 +204,19 @@ func brewVersion(name string) (string, error) {
 		return "", fmt.Errorf("homebrew package %q not found", name)
 	}
 	return version, nil
+}
+
+func brewInfoError(err error) error {
+	wrapped := fmt.Errorf("brew info: %w", err)
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		return wrapped
+	}
+	diagnostic := strings.TrimSpace(string(exitErr.Stderr))
+	if diagnostic == "" {
+		return wrapped
+	}
+	return fmt.Errorf("%w: %s", wrapped, diagnostic)
 }
 
 func brewPackageVersion(info brewInfo) string {
