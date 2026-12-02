@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/yowainwright/pre/internal/manager"
@@ -88,11 +89,11 @@ func (run proxyRun) finishPNPMUpdate(update *pnpmUpdate, candidate map[string]pn
 }
 
 func (update *pnpmUpdate) installCandidate(candidate map[string]pnpmProjectFile) (int, error) {
-	lock := filepath.Join(update.root, ".pre-pnpm-update.lock")
-	if err := os.Mkdir(lock, 0o700); err != nil {
+	lock, err := lockPNPMUpdateProject(update.root)
+	if err != nil {
 		return 0, fmt.Errorf("pnpm update project is locked: %w", err)
 	}
-	defer os.Remove(lock)
+	defer lock.Close()
 	if err := update.apply(candidate); err != nil {
 		return 0, err
 	}
@@ -104,6 +105,23 @@ func (update *pnpmUpdate) installCandidate(candidate map[string]pnpmProjectFile)
 	code := pnpmInstallFn("pnpm", update.installArgs)
 	recordManagerExec("pnpm", update.installArgs, start, code)
 	return code, nil
+}
+
+func lockPNPMUpdateProject(root string) (*os.File, error) {
+	path := filepath.Join(root, ".pre-pnpm-update.lock")
+	writeFlags := os.O_CREATE | os.O_RDWR
+	flags := writeFlags | syscall.O_NOFOLLOW
+	file, err := os.OpenFile(path, flags, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	descriptor := int(file.Fd())
+	operation := syscall.LOCK_EX | syscall.LOCK_NB
+	if err := syscall.Flock(descriptor, operation); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return file, nil
 }
 
 func newPNPMUpdate(args []string) (*pnpmUpdate, error) {
