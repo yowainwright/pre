@@ -57,6 +57,10 @@ func (run proxyRun) bypassDisabled() bool {
 }
 
 func (run proxyRun) interceptInstall(packageArgs []string) {
+	if run.isPNPMUpdate() {
+		run.interceptPNPMUpdate()
+		return
+	}
 	if !run.allowInstall(packageArgs) {
 		return
 	}

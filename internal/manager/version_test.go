@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -60,6 +61,24 @@ func TestBrewVersionExecError(t *testing.T) {
 	_, err := brewVersion("nginx")
 	if err == nil {
 		t.Error("expected error")
+	}
+}
+
+func TestBrewVersionIncludesStderr(t *testing.T) {
+	const diagnostic = "Error: Refusing to load formula openai/tools/orchard from untrusted tap openai/tools."
+	path := writeBrewVersionFixture(t, "1.0.0")
+	script := "#!/bin/sh\nprintf '%s\\n' '" + diagnostic + "' >&2\nexit 1\n"
+	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PRE_EXEC_MANAGER", "brew")
+	t.Setenv("PRE_EXEC_PATH", path)
+	_, err := brewVersion("orchard")
+	if err == nil {
+		t.Fatal("expected the failed metadata lookup to return an error")
+	}
+	if !strings.Contains(err.Error(), diagnostic) {
+		t.Fatalf("expected Homebrew diagnostic %q in error, got %q", diagnostic, err)
 	}
 }
 

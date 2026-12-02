@@ -86,7 +86,7 @@ func managerGlobalValueFlags(mgr *manager.Manager) []string {
 	case "npm":
 		return append(flags, "--workspace", "-w", "--registry", "--userconfig")
 	case "pnpm":
-		return append(flags, "--filter")
+		return append(flags, "--filter", "-F", "--filter-prod")
 	case "go":
 		return []string{"-C"}
 	default:
