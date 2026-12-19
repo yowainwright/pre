@@ -197,11 +197,13 @@ const maxPackageLockDependencyDepth = 50
 const npmPackageLockFilename = "package-lock.json"
 
 type packageLock struct {
-	Packages     map[string]packageLockEntry      `json:"packages"`
-	Dependencies map[string]packageLockDependency `json:"dependencies"`
+	LockfileVersion int                              `json:"lockfileVersion"`
+	Packages        map[string]packageLockEntry      `json:"packages"`
+	Dependencies    map[string]packageLockDependency `json:"dependencies"`
 }
 
 type packageLockEntry struct {
+	npmPackageManifest
 	Name     string `json:"name"`
 	Version  string `json:"version"`
 	Resolved string `json:"resolved"`

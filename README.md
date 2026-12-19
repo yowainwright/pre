@@ -153,7 +153,7 @@ Cached approvals proceed silently. Failed scans or unresolved versions block ins
 
 ### Resolution limits
 
-- npm sources must use `https://registry.npmjs.org` and match the lockfile package identity. Aliases, links, local files, tarballs, and custom registries are blocked.
+- npm sources must use `https://registry.npmjs.org`. For a transitive `npm:` alias, pre checks the dependency declaration, locked name and version, and registry tarball URL. It scans the real package, such as `wrap-ansi@7.0.0` for `wrap-ansi-cjs`. Direct aliases, links, local files, direct tarball URLs, and custom registries are blocked.
 - Cargo supports crates.io releases, not local/Git dependencies, alternate registries, offline resolution, or resolution-changing configuration and unstable options. `--config` and `--lockfile-path` are blocked.
 - Workspace-wide `cargo fetch` needs a shared `Cargo.lock`; create it with `cargo generate-lockfile` first.
 - `uv sync` and lockfile-wide Poetry commands need existing lockfiles. Create them with `uv lock` or `poetry lock` first.
