@@ -9,6 +9,29 @@ import (
 	"testing"
 )
 
+const npmAliasLockV2 = `{
+	"lockfileVersion": 2,
+	"packages": {
+		"": {"dependencies": {"@isaacs/cliui": "8.0.2"}},
+		"node_modules/@isaacs/cliui": {
+			"version": "8.0.2",
+			"dependencies": {"wrap-ansi-cjs": "npm:wrap-ansi@^7.0.0"}
+		},
+		"node_modules/wrap-ansi-cjs": {
+			"name": "wrap-ansi",
+			"version": "7.0.0",
+			"resolved": "https://registry.npmjs.org/wrap-ansi/-/wrap-ansi-7.0.0.tgz"
+		}
+	},
+	"dependencies": {
+		"@isaacs/cliui": {"version": "8.0.2", "requires": {"wrap-ansi-cjs": "npm:wrap-ansi@^7.0.0"}},
+		"wrap-ansi-cjs": {
+			"version": "npm:wrap-ansi@7.0.0",
+			"resolved": "https://registry.npmjs.org/wrap-ansi/-/wrap-ansi-7.0.0.tgz"
+		}
+	}
+}`
+
 func TestValidateManifestRejectsInvalidPackageLock(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "package-lock.json")
@@ -43,6 +66,73 @@ func TestValidateManifestRejectsUnsafePackageLockEntry(t *testing.T) {
 				t.Fatalf("expected unsafe package lock error, got %v", err)
 			}
 		})
+	}
+}
+
+func TestReadNPMProjectScansHoistedAlias(t *testing.T) {
+	dir := npmProjectFile(t, npmPackageLockFilename, npmAliasLockV2)
+	manifest := `{"dependencies":{"@isaacs/cliui":"8.0.2"}}`
+	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	packages, _, err := ReadNPMProject(dir, "install")
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(packages)
+	want := []string{"@isaacs/cliui@8.0.2", "wrap-ansi@7.0.0"}
+	if !slices.Equal(packages, want) {
+		t.Fatalf("expected %v, got %v", want, packages)
+	}
+}
+
+func TestReadNPMProjectScansNestedAlias(t *testing.T) {
+	lock := `{"lockfileVersion":3,"packages":{
+		"node_modules/parent":{"version":"1.0.0","optionalDependencies":{"alias":"npm:@scope/pkg@^2"}},
+		"node_modules/parent/node_modules/alias":{
+			"name":"@scope/pkg","version":"2.1.0","resolved":"https://registry.npmjs.org/@scope/pkg/-/pkg-2.1.0.tgz"
+		},
+		"node_modules/alias":{"version":"1.0.0"}
+	}}`
+	dir := npmProjectFile(t, npmPackageLockFilename, lock)
+	packages, _, err := ReadNPMProject(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(packages)
+	want := []string{"@scope/pkg@2.1.0", "alias@1.0.0", "parent@1.0.0"}
+	if !slices.Equal(packages, want) {
+		t.Fatalf("expected %v, got %v", want, packages)
+	}
+}
+
+func TestReadNPMProjectRejectsUnverifiedAlias(t *testing.T) {
+	tests := []struct{ name, from, to string }{
+		{"undeclared", "npm:wrap-ansi@^7.0.0", "^7.0.0"},
+		{"wrong target", "npm:wrap-ansi@", "npm:other@"},
+		{"non-registry", "registry.npmjs.org", "example.com"},
+		{"wrong registry path", "/wrap-ansi/-/", "/other/-/"},
+		{"wrong tarball version", "wrap-ansi-7.0.0.tgz", "wrap-ansi-6.0.0.tgz"},
+		{"not pinned", `"version": "7.0.0"`, `"version": "^7.0.0"`},
+		{"linked", `"name": "wrap-ansi"`, `"name": "wrap-ansi", "link": true`},
+		{"legacy conflict", "npm:wrap-ansi@7.0.0", "npm:wrap-ansi@6.0.0"},
+		{"shadowed", `"packages": {`, `"packages": {"node_modules/@isaacs/cliui/node_modules/wrap-ansi-cjs":{"version":"1.0.0"},`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			lock := strings.ReplaceAll(npmAliasLockV2, test.from, test.to)
+			assertRejectedNPMAlias(t, lock)
+		})
+	}
+}
+
+func assertRejectedNPMAlias(t *testing.T, lock string) {
+	t.Helper()
+	dir := npmProjectFile(t, npmPackageLockFilename, lock)
+	packages, _, err := ReadNPMProject(dir)
+	unexpected := err == nil || len(packages) != 0
+	if unexpected {
+		t.Fatalf("expected alias rejection, got %v, %v", packages, err)
 	}
 }
 

@@ -10,11 +10,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 )
 
 const npmRegistryHost = "registry.npmjs.org"
+
+var npmLockedVersion = regexp.MustCompile(`^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$`)
 
 func ValidateManifest(mgr *Manager, dir string, args ...string) error {
 	if mgr == nil {
@@ -297,10 +300,10 @@ func validatePackageLock(path string) error {
 	if lockUnavailable {
 		return err
 	}
-	if err := validatePackageLockPackages(lockfile.Packages, path); err != nil {
+	if err := lockfile.validatePackages(path); err != nil {
 		return err
 	}
-	return validatePackageLockDependencies(lockfile.Dependencies, path, 0)
+	return lockfile.validateDependencies(lockfile.Dependencies, "", path, 0)
 }
 
 func readPackageLock(path string) (*packageLock, error) {
@@ -319,15 +322,19 @@ func readPackageLock(path string) (*packageLock, error) {
 	return lockfile, nil
 }
 
-func validatePackageLockPackages(packages map[string]packageLockEntry, path string) error {
-	for packagePath, entry := range packages {
+func (lock *packageLock) validatePackages(path string) error {
+	aliases := lock.declaredAliases()
+	for packagePath, entry := range lock.Packages {
 		if packagePath == "" {
 			continue
 		}
 		name := packageLockPackageName(packagePath)
 		identityMismatch := entry.Name != "" && entry.Name != name
 		if identityMismatch {
-			return fmt.Errorf("package identity mismatch for %q in %s", name, path)
+			if !entry.matchesAlias(aliases[packagePath]) {
+				return fmt.Errorf("package identity mismatch for %q in %s", name, path)
+			}
+			continue
 		}
 		if err := validatePackageLockSource(name, entry.Version, entry.Resolved, entry.Link, path); err != nil {
 			return err
@@ -336,25 +343,98 @@ func validatePackageLockPackages(packages map[string]packageLockEntry, path stri
 	return nil
 }
 
-func validatePackageLockDependencies(dependencies map[string]packageLockDependency, path string, depth int) error {
+func (lock *packageLock) declaredAliases() map[string]string {
+	aliases := make(map[string]string)
+	for parent, pkg := range lock.Packages {
+		skip := parent == "" || pkg.Version == ""
+		if skip {
+			continue
+		}
+		lock.recordAliases(aliases, parent, pkg.Dependencies)
+		lock.recordAliases(aliases, parent, pkg.OptionalDependencies)
+	}
+	return aliases
+}
+
+func (lock *packageLock) recordAliases(aliases map[string]string, parent string, deps map[string]string) {
+	for alias, spec := range deps {
+		target, ok := strings.CutPrefix(spec, "npm:")
+		if !ok {
+			continue
+		}
+		name, requirement := parseAtSeparator(target)
+		location := lock.dependencyPath(parent, alias)
+		previous, declared := aliases[location]
+		conflict := declared && previous != name
+		invalid := conflict || !IsSupportedNPMRegistrySpec(requirement)
+		if invalid {
+			name = ""
+		}
+		aliases[location] = name
+	}
+}
+
+// npm may hoist a dependency to any ancestor's node_modules directory.
+func (lock *packageLock) dependencyPath(parent, name string) string {
+	for {
+		location := parent + "/node_modules/" + name
+		if _, exists := lock.Packages[location]; exists {
+			return location
+		}
+		index := strings.LastIndex(parent, "/node_modules/")
+		if index < 0 {
+			return "node_modules/" + name
+		}
+		parent = parent[:index]
+	}
+}
+
+func (entry packageLockEntry) matchesAlias(target string) bool {
+	invalid := entry.Link || target != entry.Name || !npmLockedVersion.MatchString(entry.Version)
+	if invalid {
+		return false
+	}
+	tarball := filepath.Base(target) + "-" + entry.Version + ".tgz"
+	expected := "/" + target + "/-/" + tarball
+	return npmRegistryPath(entry.Resolved) == expected
+}
+
+func (lock *packageLock) validateDependencies(dependencies map[string]packageLockDependency, parent, path string, depth int) error {
 	depthExceeded := depth >= maxPackageLockDependencyDepth && len(dependencies) > 0
 	if depthExceeded {
 		return fmt.Errorf("package dependency depth exceeds %d in %s", maxPackageLockDependencyDepth, path)
 	}
 	for name, dependency := range dependencies {
-		identityMismatch := dependency.Name != "" && dependency.Name != name
-		if identityMismatch {
-			return fmt.Errorf("package identity mismatch for %q in %s", name, path)
-		}
-		const linked = false
-		if err := validatePackageLockSource(name, dependency.Version, dependency.Resolved, linked, path); err != nil {
+		location := parent + "node_modules/" + name
+		if err := lock.validateDependency(name, location, dependency, path); err != nil {
 			return err
 		}
-		if err := validatePackageLockDependencies(dependency.Dependencies, path, depth+1); err != nil {
+		if err := lock.validateDependencies(dependency.Dependencies, location+"/", path, depth+1); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (lock *packageLock) validateDependency(name, location string, dep packageLockDependency, path string) error {
+	identityMismatch := dep.Name != "" && dep.Name != name
+	if identityMismatch {
+		return fmt.Errorf("package identity mismatch for %q in %s", name, path)
+	}
+	// A v2 lock repeats the validated packages entry as npm:name@version.
+	entry := lock.Packages[location]
+	alias := entry.Name != "" && entry.Name != name
+	legacyAlias := lock.LockfileVersion == 2 && alias
+	if legacyAlias {
+		expected := "npm:" + entry.Name + "@" + entry.Version
+		mismatch := dep.Version != expected || dep.Resolved != entry.Resolved
+		if mismatch {
+			return fmt.Errorf("package identity mismatch for %q in %s", name, path)
+		}
+		return nil
+	}
+	const linked = false
+	return validatePackageLockSource(name, dep.Version, dep.Resolved, linked, path)
 }
 
 func validatePackageLockSource(name, version, resolved string, link bool, path string) error {
@@ -368,15 +448,22 @@ func validatePackageLockSource(name, version, resolved string, link bool, path s
 }
 
 func isNPMRegistryURL(value, name string) bool {
+	prefix := "/" + name + "/-/"
+	return strings.HasPrefix(npmRegistryPath(value), prefix)
+}
+
+func npmRegistryPath(value string) string {
 	parsed, err := url.Parse(value)
 	if err != nil {
-		return false
+		return ""
 	}
 	hasRegistryHost := strings.EqualFold(parsed.Hostname(), npmRegistryHost) && parsed.Port() == ""
-	hasPackagePath := strings.HasPrefix(parsed.Path, "/"+name+"/-/")
 	hasSecureURL := parsed.Scheme == "https" && parsed.User == nil
-	supported := hasSecureURL && hasRegistryHost && hasPackagePath
-	return supported
+	supported := hasSecureURL && hasRegistryHost
+	if !supported {
+		return ""
+	}
+	return parsed.Path
 }
 
 func validatePythonProject(name, dir string) error {
