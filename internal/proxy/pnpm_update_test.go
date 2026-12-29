@@ -42,6 +42,14 @@ func TestInterceptPNPMUpdateScansCandidate(t *testing.T) {
 	assertPNPMFile(t, fixture.dir, "pnpm-lock.yaml", pnpmCandidateLock)
 }
 
+func TestInterceptPNPMUpdateScansCandidateWhenPNPMWarns(t *testing.T) {
+	fixture := setupPNPMUpdate(t, pnpmStandaloneProject)
+	t.Setenv("PRE_TEST_PNPM_MODE", "graph-warning")
+	Intercept(manager.Get("pnpm"), []string{"update", "--latest"})
+	assertPNPMCandidateScan(t, fixture)
+	assertPNPMFrozenInstall(t, fixture)
+}
+
 func TestPNPMUpdateStagesDependencyPatches(t *testing.T) {
 	fixture := setupPNPMUpdate(t, pnpmWorkspaceProject)
 	setupPNPMDependencyPatch(t, fixture)
@@ -663,6 +671,7 @@ func recordPNPMFixtureCommand(t *testing.T, args []string) {
 }
 
 func pnpmFixtureCommand(t *testing.T, dir string, args []string) {
+	pnpmFixtureGraphWarning(args)
 	switch {
 	case slices.Contains(args, "config"):
 		pnpmFixtureConfig(args)
@@ -675,6 +684,18 @@ func pnpmFixtureCommand(t *testing.T, dir string, args []string) {
 	default:
 		pnpmFixtureList(t, dir)
 	}
+}
+
+func pnpmFixtureGraphWarning(args []string) {
+	warnOnList := os.Getenv("PRE_TEST_PNPM_MODE") == "graph-warning" && slices.Contains(args, "list")
+	if !warnOnList {
+		return
+	}
+	output := os.Stdout
+	if slices.Contains(args, "--use-stderr") {
+		output = os.Stderr
+	}
+	fmt.Fprintln(output, "WARN pnpm project warning")
 }
 
 func pnpmFixtureConfig(args []string) {
