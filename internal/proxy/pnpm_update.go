@@ -523,7 +523,7 @@ func pnpmPinnedManager(pin string) error {
 }
 
 func pnpmList(dir, depth string) ([]pnpmListNode, error) {
-	args := []string{"list", "--dir", dir, "--recursive", "--depth", depth, "--json"}
+	args := []string{"list", "--dir", dir, "--recursive", "--depth", depth, "--json", "--use-stderr"}
 	if depth != "-1" {
 		args = append(args, "--lockfile-only")
 	}

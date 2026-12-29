@@ -18,6 +18,20 @@ go build ./...
 6. Run `make security` before release-sensitive changes (requires network)
 7. Open a PR
 
+## Install failures
+
+Use one failing install to find where `pre` lost the error.
+
+1. Capture the command, `pre` version, active and pinned package manager versions, and redacted output in the [bug report](ISSUE_TEMPLATE/bug_report.yml).
+2. Reproduce the failure in a test fixture. Assert that `pre` shows the manager's reason and exits before running the install.
+3. Fix the failing path. Keep stderr separate from JSON, run the focused test, then follow the [workflow](#workflow). Track new manager support separately.
+
+`npm i` showed `exit status 1` when Router required npm `>=12` and the shell ran `11.21.3`. The [regression test](../internal/proxy/intercept_test.go) checks that `pre` shows `EBADDEVENGINES` and blocks the install.
+
+```sh
+go test ./internal/proxy -run '^TestInterceptNPMInstallReportsLockCheckFailure$'
+```
+
 ## Testing
 
 ```sh
