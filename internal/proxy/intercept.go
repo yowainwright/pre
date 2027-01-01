@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -321,11 +322,26 @@ func (run proxyRun) requestScanApproval(results []scanResult) bool {
 }
 
 func blockIncompleteInstall(err error) {
+	printSubprocessDiagnostic(err)
 	format := "pre: scan incomplete: %v; install blocked (use PRE_DISABLE=1 to bypass)\n"
 	message := fmt.Sprintf(format, err)
 	styled := display.Red(message)
 	fmt.Print(styled)
 	processExit(1)
+}
+
+func printSubprocessDiagnostic(err error) {
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		return
+	}
+	diagnostic := strings.TrimSpace(string(exitErr.Stderr))
+	if diagnostic == "" {
+		return
+	}
+	for _, line := range strings.Split(diagnostic, "\n") {
+		fmt.Println(terminalText(line))
+	}
 }
 
 func npmPolicyArgs(mgr *manager.Manager, args, packageArgs []string) []string {

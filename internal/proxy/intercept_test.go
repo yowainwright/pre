@@ -38,6 +38,41 @@ const bunWorkspaceScanLock = `{
   }
 }`
 
+func TestInterceptNPMInstallReportsLockCheckFailure(t *testing.T) {
+	const diagnostic = "npm error code EBADDEVENGINES\nnpm error Invalid semver version >=12 does not match 11.21.3"
+	defer withNPMProject(t, npmPeerConflictFiles())()
+	npmPath := filepath.Join(t.TempDir(), "npm")
+	writeShellFixture(t, npmPath, "#!/bin/sh\nprintf '%s\\n' '"+diagnostic+"' >&2\nexit 1\n")
+	t.Setenv(envDisable, "0")
+	t.Setenv("PRE_OBS", "0")
+	t.Setenv("PRE_EXEC_MANAGER", "npm")
+	t.Setenv("PRE_EXEC_PATH", npmPath)
+	defer withExecFn(func(string, []string) { t.Fatal("install ran after validation failed") })()
+
+	output := captureStdout(t, func() {
+		expectProcessExit(t, 1, func() { Intercept(npmMgr(), []string{"i"}) })
+	})
+	if !strings.Contains(output, diagnostic) {
+		t.Fatalf("expected npm's failure details in the blocked install output, got %q", output)
+	}
+}
+
+func TestInterceptBrewUpgradeReportsDiscoveryFailure(t *testing.T) {
+	const diagnostic = "Error: Failed to load formula metadata"
+	setupBrewUpgradeTest(t)
+	brewPath := os.Getenv("PRE_EXEC_PATH")
+	script := "#!/bin/sh\n[ \"$1\" = outdated ] || exit 2\nprintf '%s\\n' '" + diagnostic + "' >&2\nexit 1\n"
+	writeShellFixture(t, brewPath, script)
+	defer withExecFn(func(string, []string) { t.Fatal("upgrade ran after discovery failed") })()
+
+	output := captureStdout(t, func() {
+		expectProcessExit(t, 1, func() { Intercept(manager.Get("brew"), []string{"upgrade"}) })
+	})
+	if strings.Count(output, diagnostic) != 1 {
+		t.Fatalf("expected Homebrew's failure details once in the blocked upgrade output, got %q", output)
+	}
+}
+
 func noopExec(name string, args []string) {}
 
 func npmMgr() *manager.Manager {
