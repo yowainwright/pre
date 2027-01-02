@@ -58,26 +58,9 @@ go test ./...
 HOOK
 }
 
-post_merge_content() {
-  cat <<'HOOK'
-#!/usr/bin/env sh
-set -e
-./scripts/setup.sh
-HOOK
-}
-
-hook_content() {
-  name="${1:-pre-commit}"
-  case "$name" in
-    post-merge) post_merge_content ;;
-    *)          pre_commit_content ;;
-  esac
-}
-
 install_hook() {
   hook="${1:?}"
-  name="${2:-pre-commit}"
-  hook_content "$name" > "$hook"
+  pre_commit_content > "$hook"
   chmod +x "$hook"
 }
 
@@ -239,22 +222,32 @@ check_secrets() {
   ok "HOMEBREW_TAP_TOKEN set"
 }
 
-check_hook() {
-  hook="${1:?}"
-  name="${2:?}"
-  hook_installed "$hook" || install_hook "$hook" "$name" || {
-    fail "$name hook" "could not write $hook"
-    return
-  }
-  ok "$name hook installed"
-}
-
 check_hooks() {
   root="${1:-$(git rev-parse --show-toplevel 2>/dev/null)}"
   echo "--- git hooks"
-  for name in pre-commit post-merge; do
-    hook="$(hook_path "$root" "$name")"
-    check_hook "$hook" "$name"
+  remove_legacy_post_merge_hook "$(hook_path "$root" post-merge)"
+  hook="$(hook_path "$root")"
+  hook_installed "$hook" || install_hook "$hook" || {
+    fail "pre-commit hook" "could not write $hook"
+    return
+  }
+  ok "pre-commit hook installed"
+}
+
+remove_legacy_post_merge_hook() {
+  legacy_hook="${1:?}"
+  [ -f "$legacy_hook" ] || return 0
+  [ ! -L "$legacy_hook" ] || return 0
+  [ ! -L "$(dirname "$legacy_hook")" ] || return 0
+  for setup_command in 'sh scripts/setup.sh' './scripts/setup.sh'; do
+    printf '%s\n' '#!/usr/bin/env sh' 'set -e' "$setup_command" |
+      cmp -s "$legacy_hook" - || continue
+    rm -f "$legacy_hook" || {
+      fail "post-merge hook" "could not remove $legacy_hook"
+      return
+    }
+    ok "old post-merge hook removed"
+    return
   done
 }
 
@@ -284,10 +277,10 @@ check_agent_hooks() {
 main() {
   [ "${_PRE_SETUP_SOURCED:-0}" = "1" ] && return 0
   check_deps
+  echo ""; check_hooks "$(git rev-parse --show-toplevel 2>/dev/null)"
   echo ""; check_auth
   echo ""; check_env "$(dirname "$0")/../.env.example"
   echo ""; check_secrets "yowainwright/pre"
-  echo ""; check_hooks "$(git rev-parse --show-toplevel 2>/dev/null)"
   echo ""; check_agent_hooks "$(git rev-parse --show-toplevel 2>/dev/null)"
   echo ""
   printf "%d ok  %d warned  %d failed\n" "$passed" "$warned" "$failed"

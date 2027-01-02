@@ -86,22 +86,6 @@ test_pre_commit_content() {
   rm -f "$tmp_content"
 }
 
-test_post_merge_content() {
-  tmp_content="$(mktemp)"
-  post_merge_content > "$tmp_content"
-  check "post_merge_content contains setup.sh"   "0" "$(exit_code grep -q "setup.sh" "$tmp_content")"
-  rm -f "$tmp_content"
-}
-
-test_hook_content() {
-  tmp_content="$(mktemp)"
-  hook_content "pre-commit" > "$tmp_content"
-  check "hook_content pre-commit contains fmt-check"  "0" "$(exit_code grep -q "fmt-check" "$tmp_content")"
-  hook_content "post-merge" > "$tmp_content"
-  check "hook_content post-merge contains setup.sh"   "0" "$(exit_code grep -q "setup.sh" "$tmp_content")"
-  rm -f "$tmp_content"
-}
-
 test_hook_installed() {
   tmp_dir="$(mktemp -d)"
   check "hook_installed rejects missing file" "1" "$(exit_code hook_installed "$tmp_dir/pre-commit")"
@@ -113,14 +97,11 @@ test_hook_installed() {
 test_install_hook() {
   tmp_dir="$(mktemp -d)"
   hook="$tmp_dir/pre-commit"
-  install_hook "$hook" "pre-commit"
+  install_hook "$hook"
   check "install_hook creates file"            "0" "$(exit_code test -f "$hook")"
   check "install_hook sets executable"         "0" "$(exit_code test -x "$hook")"
   check "install_hook contains fmt-check"      "0" "$(exit_code grep -q "fmt-check" "$hook")"
   check "install_hook contains make lint"      "0" "$(exit_code grep -q "make lint" "$hook")"
-  post_hook="$tmp_dir/post-merge"
-  install_hook "$post_hook" "post-merge"
-  check "install_hook post-merge contains setup.sh"  "0" "$(exit_code grep -q "setup.sh" "$post_hook")"
   rm -rf "$tmp_dir"
 }
 
@@ -138,8 +119,58 @@ test_check_hooks() {
   mkdir -p "$tmp_dir/.git/hooks"
   check_hooks "$tmp_dir"
   check "check_hooks installs pre-commit"  "0" "$(exit_code test -f "$tmp_dir/.git/hooks/pre-commit")"
-  check "check_hooks installs post-merge"  "0" "$(exit_code test -f "$tmp_dir/.git/hooks/post-merge")"
+  check "check_hooks skips post-merge"     "1" "$(exit_code test -e "$tmp_dir/.git/hooks/post-merge")"
+  test_legacy_post_merge_hooks "$tmp_dir"
+  test_custom_post_merge_hook "$tmp_dir"
+  test_symlinked_post_merge_hook "$tmp_dir/hook-link"
+  test_symlinked_hooks_directory "$tmp_dir/directory-link"
   rm -rf "$tmp_dir"
+}
+
+test_legacy_post_merge_hooks() {
+  fixture_root="${1:?}"
+  fixture_hook="$fixture_root/.git/hooks/post-merge"
+  for legacy_command in 'sh scripts/setup.sh' './scripts/setup.sh'; do
+    write_legacy_post_merge_hook "$fixture_hook" "$legacy_command"
+    check_hooks "$fixture_root" >/dev/null
+    check "check_hooks removes legacy hook ($legacy_command)" "1" "$(exit_code test -e "$fixture_hook")"
+  done
+}
+
+test_custom_post_merge_hook() {
+  fixture_root="${1:?}"
+  fixture_hook="$fixture_root/.git/hooks/post-merge"
+  write_legacy_post_merge_hook "$fixture_hook"
+  printf '%s\n' 'echo custom' >> "$fixture_hook"
+  check_hooks "$fixture_root" >/dev/null
+  check "check_hooks preserves a custom post-merge hook" "0" "$(exit_code grep -Fxq 'echo custom' "$fixture_hook")"
+}
+
+test_symlinked_post_merge_hook() {
+  fixture_root="${1:?}"
+  fixture_hook="$fixture_root/.git/hooks/post-merge"
+  fixture_target="$fixture_root/legacy-hook"
+  mkdir -p "$fixture_root/.git/hooks"
+  write_legacy_post_merge_hook "$fixture_target"
+  ln -s "$fixture_target" "$fixture_hook"
+  check_hooks "$fixture_root" >/dev/null
+  check "check_hooks preserves a symlinked post-merge hook" "0" "$(exit_code test -L "$fixture_hook")"
+  check "check_hooks preserves the symlink target" "0" "$(exit_code test -f "$fixture_target")"
+}
+
+test_symlinked_hooks_directory() {
+  fixture_root="${1:?}"
+  fixture_dir="$fixture_root/shared-hooks"
+  fixture_hook="$fixture_dir/post-merge"
+  mkdir -p "$fixture_root/.git" "$fixture_dir"
+  ln -s "$fixture_dir" "$fixture_root/.git/hooks"
+  write_legacy_post_merge_hook "$fixture_hook"
+  check_hooks "$fixture_root" >/dev/null
+  check "check_hooks preserves post-merge in a symlinked directory" "0" "$(exit_code test -f "$fixture_hook")"
+}
+
+write_legacy_post_merge_hook() {
+  printf '%s\n' '#!/usr/bin/env sh' 'set -e' "${2:-sh scripts/setup.sh}" > "${1:?}"
 }
 
 test_check_agent_hooks() {
@@ -197,8 +228,6 @@ main() {
   test_auth
   test_hook_paths
   test_pre_commit_content
-  test_post_merge_content
-  test_hook_content
   test_hook_installed
   test_install_hook
   test_install_hook_idempotent
